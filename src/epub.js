@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import * as OpenCC from 'opencc-js';
+import {extractHtml,finalize} from './html.js';
 const xml = text => new DOMParser().parseFromString(text, 'application/xml');
 const xhtml = text => new DOMParser().parseFromString(text, 'text/html');
 const byLocal = (root, name) => [...root.getElementsByTagName('*')].filter(e => e.localName === name);
@@ -10,47 +10,6 @@ const resolve = (relative, base) => {
   for (const part of path) { if (!part || part === '.') continue; if (part === '..') out.pop(); else out.push(part); }
   return out.join('/');
 };
-const normalize = s => s.replace(/\u00a0/g,' ').replace(/[\t ]+/g,' ').trim();
-const BLOCKS = new Set(['p','div','section','article','blockquote','pre','li','h1','h2','h3','h4','h5','h6','dt','dd','tr']);
-const HEADINGS = new Set(['h1','h2','h3','h4','h5','h6']);
-function extract(doc, keepHeadings) {
-  doc.querySelectorAll('script,style,svg,nav,iframe,canvas,form,button').forEach(n=>n.remove());
-  const body = doc.body || doc.documentElement;
-  const parts=[];
-  let buffer='';
-  function flush(heading=false) {
-    const cleaned=normalize(buffer.replace(/\s*\n\s*/g,'\n'));
-    if(cleaned) parts.push({text:cleaned,heading});
-    buffer='';
-  }
-  function walk(node) {
-    if(node.nodeType===3){buffer+=node.nodeValue||'';return;}
-    if(node.nodeType!==1)return;
-    const tag=node.localName?.toLowerCase();
-    if(['img','video','audio'].includes(tag))return;
-    if(tag==='br'){buffer+='\n';return;}
-    if(HEADINGS.has(tag) && !keepHeadings)return;
-    const isBlock=BLOCKS.has(tag);
-    if(isBlock)flush();
-    for(const child of node.childNodes)walk(child);
-    if(isBlock)flush(HEADINGS.has(tag));
-  }
-  for(const child of body.childNodes)walk(child);
-  flush();
-  return parts;
-}
-function render(parts, layout) {
-  const lines=[];
-  for (const p of parts) {
-    let text=p.text.replace(/\r/g,'').replace(/\n+/g,' ').trim();
-    if (!text) continue;
-    if (layout==='novel' && !p.heading) text='　　'+text.replace(/^　+/, '');
-    if (layout==='compact') lines.push(text);
-    else if (layout==='novel' && p.heading) lines.push('\n\n'+text+'\n');
-    else lines.push(text);
-  }
-  return (layout==='compact'?lines.join('\n'):lines.join('\n\n')).replace(/\n{4,}/g,'\n\n\n').trim()+'\n';
-}
 export async function convertEpub(file, options) {
   let zip;
   try { zip=await JSZip.loadAsync(file); } catch { throw new Error('無法解開 EPUB：檔案可能損壞或不是 EPUB。'); }
@@ -77,13 +36,8 @@ export async function convertEpub(file, options) {
     const html=await entry.async('string');
     const doc=xhtml(html);
     if (options.removeToc && /(?:^|\/)(?:toc|nav|contents)(?:\.[^/]*)?$/i.test(path) && doc.querySelector('nav, [epub\\:type="toc"]')) continue;
-    parts.push(...extract(doc,options.chapters));
+    parts.push(...extractHtml(doc,options.chapters));
   }
   if (!parts.length) throw new Error('沒有找到可擷取的正文，可能是圖片型或不支援的 EPUB。');
-  let text=render(parts,options.layout);
-  if (options.convert!=='none') {
-    const converter=OpenCC.Converter({from:'cn',to:options.convert==='twp'?'twp':'tw'});
-    text=converter(text);
-  }
-  return {text, title:metadataTitle, chapters:parts.filter(p=>p.heading).length};
+  return finalize(parts,options,metadataTitle);
 }
